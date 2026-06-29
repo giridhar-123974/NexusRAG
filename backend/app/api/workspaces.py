@@ -11,6 +11,8 @@ from app.core.deps import get_db
 from app.core.exceptions import NotFoundError
 from app.models.knowledge_base import KnowledgeBase
 from app.models.document import Document, DocumentStatus
+from app.models.chat_message import ChatMessage
+from app.models.user import User
 from app.schemas.workspace import (
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -43,6 +45,7 @@ async def _enrich_response(db: AsyncSession, kb: KnowledgeBase) -> WorkspaceResp
         kg_entity_types=kb.kg_entity_types,
         document_count=total.scalar() or 0,
         indexed_count=indexed.scalar() or 0,
+        archived=kb.archived,
         created_at=kb.created_at,
         updated_at=kb.updated_at,
     )
@@ -64,6 +67,17 @@ async def create_workspace(
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new knowledge base."""
+    # Enforce unique workspace names
+    result = await db.execute(
+        select(KnowledgeBase).where(KnowledgeBase.name == body.name)
+    )
+    existing = result.scalar_one_or_none()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A workspace with this name already exists."
+        )
+
     kb = KnowledgeBase(
         name=body.name,
         description=body.description,
@@ -74,6 +88,71 @@ async def create_workspace(
     await db.commit()
     await db.refresh(kb)
     return await _enrich_response(db, kb)
+
+
+@router.get("/dashboard/stats")
+async def get_dashboard_stats(db: AsyncSession = Depends(get_db)):
+    """Fetch global real-time stats from database tables."""
+    # 1. Total workspaces
+    kbs_count = await db.execute(select(func.count(KnowledgeBase.id)))
+    num_kbs = kbs_count.scalar() or 0
+
+    # 2. Total documents & storage usage
+    docs_result = await db.execute(
+        select(
+            func.count(Document.id),
+            func.sum(Document.file_size)
+        )
+    )
+    docs_row = docs_result.fetchone()
+    num_docs = docs_row[0] if docs_row and docs_row[0] is not None else 0
+    storage_bytes = docs_row[1] if docs_row and docs_row[1] is not None else 0
+
+    # 3. Total chunks & processing time
+    chunks_result = await db.execute(
+        select(
+            func.sum(Document.chunk_count),
+            func.sum(Document.processing_time_ms)
+        )
+    )
+    chunks_row = chunks_result.fetchone()
+    num_chunks = chunks_row[0] if chunks_row and chunks_row[0] is not None else 0
+    total_time_ms = chunks_row[1] if chunks_row and chunks_row[1] is not None else 0
+
+    # 4. Total chat queries / messages
+    messages_result = await db.execute(select(func.count(ChatMessage.id)))
+    num_messages = messages_result.scalar() or 0
+
+    # 5. Total active users
+    users_result = await db.execute(select(func.count(User.id)))
+    num_users = users_result.scalar() or 0
+
+    # 6. Recent activity (last 5 uploaded documents)
+    recent_docs_result = await db.execute(
+        select(Document).order_by(Document.created_at.desc()).limit(5)
+    )
+    recent_docs = recent_docs_result.scalars().all()
+    recent_activity = [
+        {
+            "id": doc.id,
+            "filename": doc.original_filename,
+            "file_size": doc.file_size,
+            "status": doc.status.value,
+            "created_at": doc.created_at.isoformat(),
+        }
+        for doc in recent_docs
+    ]
+
+    return {
+        "num_kbs": num_kbs,
+        "num_docs": num_docs,
+        "num_chunks": num_chunks,
+        "num_messages": num_messages,
+        "num_users": num_users,
+        "storage_bytes": storage_bytes,
+        "total_time_ms": total_time_ms,
+        "recent_activity": recent_activity
+    }
 
 
 @router.get("/summary", response_model=list[WorkspaceSummary])
@@ -89,7 +168,7 @@ async def list_workspace_summaries(db: AsyncSession = Depends(get_db)):
             select(func.count(Document.id)).where(Document.workspace_id == kb.id)
         )
         summaries.append(WorkspaceSummary(
-            id=kb.id, name=kb.name, document_count=cnt.scalar() or 0
+            id=kb.id, name=kb.name, document_count=cnt.scalar() or 0, archived=kb.archived
         ))
     return summaries
 
@@ -177,3 +256,42 @@ async def delete_workspace(
 
     await db.delete(kb)
     await db.commit()
+
+
+@router.post("/{workspace_id}/archive", response_model=WorkspaceResponse)
+async def archive_workspace(
+    workspace_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Archive a knowledge base."""
+    result = await db.execute(
+        select(KnowledgeBase).where(KnowledgeBase.id == workspace_id)
+    )
+    kb = result.scalar_one_or_none()
+    if kb is None:
+        raise NotFoundError("KnowledgeBase", workspace_id)
+    
+    kb.archived = True
+    await db.commit()
+    await db.refresh(kb)
+    return await _enrich_response(db, kb)
+
+
+@router.post("/{workspace_id}/unarchive", response_model=WorkspaceResponse)
+async def unarchive_workspace(
+    workspace_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Unarchive a knowledge base."""
+    result = await db.execute(
+        select(KnowledgeBase).where(KnowledgeBase.id == workspace_id)
+    )
+    kb = result.scalar_one_or_none()
+    if kb is None:
+        raise NotFoundError("KnowledgeBase", workspace_id)
+    
+    kb.archived = False
+    await db.commit()
+    await db.refresh(kb)
+    return await _enrich_response(db, kb)
+

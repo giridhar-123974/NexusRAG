@@ -70,12 +70,11 @@ async def lifespan(app: FastAPI):
             result = await session.execute(
                 update(Document)
                 .where(
-                    Document.status.in_(stale_statuses),
-                    Document.updated_at < cutoff,
+                    Document.status.in_(stale_statuses)
                 )
                 .values(
                     status=DocumentStatus.FAILED,
-                    error_message=f"Processing timeout ({timeout}min). Click Analyze to retry.",
+                    error_message="Server restarted during analysis. Click Analyze to retry.",
                 )
                 .returning(Document.id)
             )

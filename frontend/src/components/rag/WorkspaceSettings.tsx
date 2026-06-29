@@ -8,9 +8,12 @@ import {
   Plus,
   Globe,
   Tags,
+  Archive,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
+import { api } from "@/lib/api";
+import { useQueryClient } from "@tanstack/react-query";
 import type { KnowledgeBase, UpdateWorkspace } from "@/types";
 
 // ---------------------------------------------------------------------------
@@ -125,11 +128,33 @@ export function WorkspaceSettings({
   open,
   onClose,
 }: WorkspaceSettingsProps) {
+  const queryClient = useQueryClient();
   const [language, setLanguage] = useState(workspace.kg_language ?? "");
   const [entityTypes, setEntityTypes] = useState<string[]>(
     workspace.kg_entity_types ?? []
   );
   const [saving, setSaving] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+
+  const handleToggleArchive = useCallback(async () => {
+    setArchiving(true);
+    try {
+      if (workspace.archived) {
+        await api.post(`/workspaces/${workspace.id}/unarchive`);
+        toast.success("Workspace unarchived");
+      } else {
+        await api.post(`/workspaces/${workspace.id}/archive`);
+        toast.success("Workspace archived");
+      }
+      queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+      queryClient.invalidateQueries({ queryKey: ["documents", String(workspace.id)] });
+      onClose();
+    } catch {
+      toast.error("Failed to update workspace archive status");
+    } finally {
+      setArchiving(false);
+    }
+  }, [workspace.id, workspace.archived, queryClient, onClose]);
 
   // Sync when workspace changes
   useEffect(() => {
@@ -239,6 +264,25 @@ export function WorkspaceSettings({
             Changes apply to newly analyzed documents — existing documents keep
             their current KG data. Re-analyze documents to apply new settings.
           </p>
+        </div>
+
+        {/* Danger Zone */}
+        <div className="rounded-md border border-destructive/20 bg-destructive/[0.03] p-3 space-y-2">
+          <h4 className="text-xs font-semibold text-destructive uppercase tracking-wider">Danger Zone</h4>
+          <p className="text-[10px] text-muted-foreground leading-relaxed">
+            {workspace.archived
+              ? "Unarchiving this workspace restores search indexing and chat capabilities."
+              : "Archiving this workspace hides it from the active sidebar workspace list."}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleToggleArchive}
+            disabled={archiving}
+            className="h-7 text-xs border-destructive/30 hover:bg-destructive/10 hover:text-destructive text-destructive font-medium"
+          >
+            {archiving ? "Processing..." : workspace.archived ? "Unarchive Workspace" : "Archive Workspace"}
+          </Button>
         </div>
       </div>
 

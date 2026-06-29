@@ -1,13 +1,25 @@
 export const BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
 class ApiClient {
+  private getHeaders(customHeaders?: HeadersInit): HeadersInit {
+    const token = localStorage.getItem("nexusrag_token");
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+    return {
+      ...headers,
+      ...customHeaders,
+    };
+  }
+
   private async request<T>(path: string, options?: RequestInit): Promise<T> {
     const response = await fetch(`${BASE_URL}${path}`, {
       ...options,
-      headers: {
+      headers: this.getHeaders({
         "Content-Type": "application/json",
         ...options?.headers,
-      },
+      }),
     });
 
     if (!response.ok) {
@@ -28,7 +40,10 @@ class ApiClient {
 
   /** Fetch a plain-text (or markdown) response as a string. */
   async getText(path: string): Promise<string> {
-    const response = await fetch(`${BASE_URL}${path}`, { method: "GET" });
+    const response = await fetch(`${BASE_URL}${path}`, {
+      method: "GET",
+      headers: this.getHeaders(),
+    });
     if (!response.ok) {
       const error = await response.json().catch(() => ({ detail: "Unknown error" }));
       throw new Error(error.detail || `API Error: ${response.status}`);
@@ -62,7 +77,9 @@ class ApiClient {
   }
 
   async downloadFile(path: string, filename: string): Promise<void> {
-    const response = await fetch(`${BASE_URL}${path}`);
+    const response = await fetch(`${BASE_URL}${path}`, {
+      headers: this.getHeaders(),
+    });
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ detail: "Download failed" }));
@@ -80,7 +97,12 @@ class ApiClient {
     URL.revokeObjectURL(url);
   }
 
-  async uploadFile<T>(path: string, file: File, customMetadata?: {key: string, value: string}[]): Promise<T> {
+  async uploadFile<T>(
+    path: string,
+    file: File,
+    customMetadata?: {key: string, value: string}[],
+    resolution: string = "keep"
+  ): Promise<T> {
     const formData = new FormData();
     formData.append("file", file);
     
@@ -88,8 +110,11 @@ class ApiClient {
       formData.append("custom_metadata", JSON.stringify(customMetadata));
     }
 
-    const response = await fetch(`${BASE_URL}${path}`, {
+    // Append resolution query param
+    const uploadUrl = `${BASE_URL}${path}${path.includes("?") ? "&" : "?"}resolution=${resolution}`;
+    const response = await fetch(uploadUrl, {
       method: "POST",
+      headers: this.getHeaders(),
       body: formData,
     });
 

@@ -1028,10 +1028,16 @@ const MessageBubble = memo(function MessageBubble({
             isUser ? "text-muted-foreground/50" : "text-muted-foreground/50"
           )}
         >
-          {new Date(message.timestamp).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
+          {(() => {
+            let t = message.timestamp;
+            if (t && !t.endsWith("Z") && !t.includes("+")) {
+              t += "Z";
+            }
+            return new Date(t).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+          })()}
         </p>
       </div>
 

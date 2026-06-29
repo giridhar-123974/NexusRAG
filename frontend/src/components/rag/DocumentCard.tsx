@@ -14,6 +14,7 @@ import {
   Clock,
   File,
   Sparkles,
+  Download,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -92,6 +93,7 @@ interface DocumentCardProps {
   onDelete: (id: number) => void;
   onReindex: (id: number) => void;
   onProcess: (id: number) => void;
+  onDownload?: (id: number, filename: string) => void;
   isProcessing?: boolean;
   onClick?: (doc: Document) => void;
 }
@@ -102,6 +104,7 @@ export const DocumentCard = memo(function DocumentCard({
   onDelete,
   onReindex,
   onProcess,
+  onDownload,
   isProcessing,
   onClick,
 }: DocumentCardProps) {
@@ -117,7 +120,11 @@ export const DocumentCard = memo(function DocumentCard({
   const [elapsed, setElapsed] = useState("");
   useEffect(() => {
     if (!isActive) { setElapsed(""); return; }
-    const start = new Date(doc.updated_at).getTime();
+    let dateStr = doc.updated_at;
+    if (dateStr && !dateStr.endsWith("Z") && !dateStr.includes("+")) {
+      dateStr += "Z";
+    }
+    const start = new Date(dateStr).getTime();
     const tick = () => {
       const sec = Math.floor((Date.now() - start) / 1000);
       if (sec < 60) setElapsed(`${sec}s`);
@@ -240,12 +247,25 @@ export const DocumentCard = memo(function DocumentCard({
               <RefreshCw className="w-3.5 h-3.5" />
             </Button>
           )}
+          {/* Download — hover only */}
+          {onDownload && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={(e) => { e.stopPropagation(); onDownload(doc.id, doc.original_filename); }}
+              className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity"
+              title="Download original file"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </Button>
+          )}
           {/* Delete — hover only */}
           <Button
             variant="ghost"
             size="icon"
             onClick={(e) => { e.stopPropagation(); onDelete(doc.id); }}
             className="h-7 w-7 opacity-0 group-hover:opacity-100 transition-opacity"
+            title="Delete"
           >
             <Trash2 className="w-3.5 h-3.5 text-destructive" />
           </Button>

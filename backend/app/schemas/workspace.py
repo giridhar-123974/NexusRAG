@@ -29,6 +29,7 @@ class WorkspaceResponse(BaseModel):
     kg_entity_types: list[str] | None = None
     document_count: int = 0
     indexed_count: int = 0
+    archived: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -40,5 +41,6 @@ class WorkspaceSummary(BaseModel):
     id: int
     name: str
     document_count: int = 0
+    archived: bool = False
 
     model_config = {"from_attributes": True}

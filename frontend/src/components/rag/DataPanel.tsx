@@ -44,6 +44,7 @@ interface DataPanelProps {
   onDelete: (id: number) => void;
   onProcess: (id: number) => void;
   onReindex: (id: number) => void;
+  onDownload?: (id: number, filename: string) => void;
   isProcessing: boolean;
   onUpdateWorkspace: (data: UpdateWorkspace) => Promise<void>;
 }
@@ -60,6 +61,7 @@ export const DataPanel = memo(function DataPanel({
   onDelete,
   onProcess,
   onReindex,
+  onDownload,
   isProcessing,
   onUpdateWorkspace,
 }: DataPanelProps) {
@@ -313,6 +315,7 @@ export const DataPanel = memo(function DataPanel({
                     onDelete={setDeleteDocConfirm}
                     onReindex={onReindex}
                     onProcess={onProcess}
+                    onDownload={onDownload}
                     isProcessing={isProcessing}
                     onClick={onSelectDoc}
                   />

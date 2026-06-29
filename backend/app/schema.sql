@@ -13,6 +13,14 @@ CREATE TABLE public.alembic_version (
     version_num character varying(32) PRIMARY KEY
 );
 
+CREATE TABLE public.users (
+    id SERIAL PRIMARY KEY,
+    username character varying(100) NOT NULL UNIQUE,
+    password_hash character varying(255) NOT NULL,
+    role character varying(50) DEFAULT 'member' NOT NULL,
+    created_at timestamp without time zone NOT NULL
+);
+
 CREATE TABLE public.knowledge_bases (
     id SERIAL PRIMARY KEY,
     name character varying(255) NOT NULL,
@@ -21,7 +29,9 @@ CREATE TABLE public.knowledge_bases (
     created_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     kg_language character varying(50),
-    kg_entity_types json
+    kg_entity_types json,
+    archived boolean DEFAULT false NOT NULL,
+    owner_id integer REFERENCES public.users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE public.chat_messages (

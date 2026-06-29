@@ -1,4 +1,4 @@
-import { useMemo, useCallback, useEffect, useRef } from "react";
+import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { toast } from "sonner";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +9,7 @@ import { useWorkspaceStore } from "@/stores/workspaceStore";
 import { useWorkspace, useUpdateWorkspace } from "@/hooks/useWorkspaces";
 import { api } from "@/lib/api";
 import type { Document, RAGStats, DocumentStatus, UpdateWorkspace } from "@/types";
+import { DuplicateConfirmDialog } from "@/components/ui/duplicate-confirm-dialog";
 
 const PROCESSING_STATUSES = new Set<DocumentStatus>([
   "parsing",
@@ -87,19 +88,49 @@ export function WorkspacePage() {
   // -----------------------------------------------------------------------
   // Mutations
   // -----------------------------------------------------------------------
+  // -----------------------------------------------------------------------
+  // Deduplication Dialog State
+  // -----------------------------------------------------------------------
+  const [dupDialogOpen, setDupDialogOpen] = useState(false);
+  const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null);
+  const [pendingCustomMetadata, setPendingCustomMetadata] = useState<{key: string, value: string}[] | undefined>(undefined);
+
+  // -----------------------------------------------------------------------
+  // Mutations
+  // -----------------------------------------------------------------------
   const uploadDoc = useMutation({
-    mutationFn: ({ file, customMetadata }: { file: File, customMetadata?: {key: string, value: string}[] }) =>
-      api.uploadFile<Document>(`/documents/upload/${workspaceId}`, file, customMetadata),
-    onSuccess: () => {
+    mutationFn: ({
+      file,
+      customMetadata,
+      resolution = "keep"
+    }: {
+      file: File;
+      customMetadata?: {key: string, value: string}[];
+      resolution?: string;
+    }) =>
+      api.uploadFile<Document>(
+        `/documents/upload/${workspaceId}`,
+        file,
+        customMetadata,
+        resolution
+      ),
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["documents", workspaceId] });
       queryClient.invalidateQueries({ queryKey: ["rag-stats", workspaceId] });
       queryClient.invalidateQueries({ queryKey: ["workspaces"] });
-      toast.success("Document uploaded successfully");
+      
+      // Check if document upload was skipped
+      if (data && (data as any).message?.includes("skipped")) {
+        toast.info((data as any).message);
+      } else {
+        toast.success("Document uploaded successfully");
+      }
     },
     onError: () => toast.error("Failed to upload document"),
   });
 
   const deleteDoc = useMutation({
+    key: "deleteDoc",
     mutationFn: (docId: number) => api.delete(`/documents/${docId}`),
     onSuccess: (_, docId) => {
       queryClient.invalidateQueries({ queryKey: ["documents", workspaceId] });
@@ -109,7 +140,7 @@ export function WorkspacePage() {
       toast.success("Document deleted");
     },
     onError: () => toast.error("Failed to delete document"),
-  });
+  } as any);
 
   const processDoc = useMutation({
     mutationFn: (docId: number) => api.post(`/rag/process/${docId}`),
@@ -125,7 +156,6 @@ export function WorkspacePage() {
         toast.info("Document is already being analyzed", {
           description: "Please wait for the current analysis to complete.",
         });
-        // Refresh to get latest status
         queryClient.invalidateQueries({ queryKey: ["documents", workspaceId] });
       } else {
         toast.error("Failed to start analysis");
@@ -166,6 +196,43 @@ export function WorkspacePage() {
     [wsId, updateWorkspace]
   );
 
+  const handleResolveDuplicate = useCallback((resolution: "replace" | "keep") => {
+    if (pendingUploadFile) {
+      uploadDoc.mutate({
+        file: pendingUploadFile,
+        customMetadata: pendingCustomMetadata,
+        resolution
+      });
+    }
+    setDupDialogOpen(false);
+    setPendingUploadFile(null);
+    setPendingCustomMetadata(undefined);
+  }, [pendingUploadFile, pendingCustomMetadata, uploadDoc]);
+
+  const handleUploadClick = useCallback(async (file: File, customMetadata?: {key: string, value: string}[]) => {
+    if (!workspaceId) return;
+    try {
+      const checkRes = await api.post<{ exists: boolean }>(
+        `/documents/check-duplicate/${workspaceId}`,
+        { filename: file.name, file_size: file.size }
+      );
+      if (checkRes.exists) {
+        setPendingUploadFile(file);
+        setPendingCustomMetadata(customMetadata);
+        setDupDialogOpen(true);
+      } else {
+        uploadDoc.mutate({ file, customMetadata, resolution: "keep" });
+      }
+    } catch {
+      uploadDoc.mutate({ file, customMetadata, resolution: "keep" });
+    }
+  }, [workspaceId, uploadDoc]);
+
+  const handleDownload = useCallback((docId: number, filename: string) => {
+    api.downloadFile(`/documents/${docId}/download`, filename)
+      .catch((err) => toast.error(`Download failed: ${err.message}`));
+  }, []);
+
   // -----------------------------------------------------------------------
   // Render — 3-column layout
   // -----------------------------------------------------------------------
@@ -179,11 +246,12 @@ export function WorkspacePage() {
         ragStats={ragStats}
         selectedDocId={selectedDoc?.id ?? null}
         onSelectDoc={handleSelectDoc}
-        onUpload={(file, customMetadata) => uploadDoc.mutate({ file, customMetadata })}
+        onUpload={handleUploadClick}
         isUploading={uploadDoc.isPending}
         onDelete={(id) => deleteDoc.mutate(id)}
         onProcess={(id) => processDoc.mutate(id)}
         onReindex={(id) => reindexDoc.mutate(id)}
+        onDownload={handleDownload}
         isProcessing={processDoc.isPending}
         onUpdateWorkspace={handleUpdateWorkspace}
       />
@@ -199,6 +267,19 @@ export function WorkspacePage() {
       <VisualPanel
         workspaceId={workspaceId || ""}
         hasDeepragDocs={hasDeepragDocs}
+      />
+
+      {/* Duplicate Dialog */}
+      <DuplicateConfirmDialog
+        open={dupDialogOpen}
+        filename={pendingUploadFile?.name || ""}
+        onReplace={() => handleResolveDuplicate("replace")}
+        onKeepBoth={() => handleResolveDuplicate("keep")}
+        onCancel={() => {
+          setDupDialogOpen(false);
+          setPendingUploadFile(null);
+          setPendingCustomMetadata(undefined);
+        }}
       />
     </div>
   );

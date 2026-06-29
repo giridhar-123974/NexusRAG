@@ -6,9 +6,10 @@ import uuid
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Form
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks, Form, Query
+from fastapi.responses import PlainTextResponse, FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel
 import json
 from sqlalchemy import select
 
@@ -128,6 +129,7 @@ async def upload_document(
     workspace_id: int,
     file: UploadFile = File(...),
     custom_metadata: str | None = Form(None),
+    resolution: str = Query("keep"),
     db: AsyncSession = Depends(get_db),
 ):
     """Upload a document to a knowledge base. Processing must be triggered separately."""
@@ -162,6 +164,44 @@ async def upload_document(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"File type {ext} not allowed. Allowed: {ALLOWED_EXTENSIONS}"
         )
+
+    # Duplicate detection check
+    result = await db.execute(
+        select(Document)
+        .where(
+            Document.workspace_id == workspace_id,
+            Document.original_filename == file.filename,
+        )
+    )
+    existing_doc = result.scalar_one_or_none()
+    if existing_doc:
+        if resolution == "skip":
+            return DocumentUploadResponse(
+                id=existing_doc.id,
+                filename=existing_doc.original_filename,
+                status=existing_doc.status,
+                message="Document already exists. Upload skipped."
+            )
+        elif resolution == "replace":
+            # Cascade deletion from DB and RAG vector stores
+            if existing_doc.status == DocumentStatus.INDEXED:
+                try:
+                    from app.services.rag_service import get_rag_service
+                    rag_service = get_rag_service(db, existing_doc.workspace_id)
+                    await rag_service.delete_document(existing_doc.id)
+                except Exception as e:
+                    logger.warning(f"Failed to delete chunks from vector store: {e}")
+            
+            # Remove raw upload file
+            old_file_path = UPLOAD_DIR / existing_doc.filename
+            try:
+                if old_file_path.exists():
+                    os.remove(old_file_path)
+            except OSError as e:
+                logger.warning(f"Failed to remove uploaded file {old_file_path}: {e}")
+            
+            await db.delete(existing_doc)
+            await db.commit()
 
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
@@ -312,3 +352,66 @@ async def delete_document(
 
     await db.delete(document)
     await db.commit()
+
+
+class DuplicateCheckRequest(BaseModel):
+    filename: str
+    file_size: int
+
+
+class DuplicateCheckResponse(BaseModel):
+    exists: bool
+    document_id: int | None = None
+    original_filename: str | None = None
+
+
+@router.post("/check-duplicate/{workspace_id}", response_model=DuplicateCheckResponse)
+async def check_duplicate(
+    workspace_id: int,
+    data: DuplicateCheckRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Check if a document with the same name and size exists in the workspace."""
+    result = await db.execute(
+        select(Document)
+        .where(
+            Document.workspace_id == workspace_id,
+            Document.original_filename == data.filename,
+        )
+    )
+    document = result.scalar_one_or_none()
+    
+    if document:
+        return DuplicateCheckResponse(
+            exists=True,
+            document_id=document.id,
+            original_filename=document.original_filename
+        )
+    return DuplicateCheckResponse(exists=False)
+
+
+@router.get("/{document_id}/download")
+async def download_document(
+    document_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Download a document by ID"""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    document = result.scalar_one_or_none()
+    
+    if document is None:
+        raise NotFoundError("Document", document_id)
+        
+    file_path = UPLOAD_DIR / document.filename
+    if not file_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Original file not found on disk"
+        )
+        
+    return FileResponse(
+        path=file_path,
+        filename=document.original_filename,
+        media_type="application/octet-stream"
+    )
+
